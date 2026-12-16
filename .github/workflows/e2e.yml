@@ -54,6 +54,57 @@ jobs:
           raw="${APIS:-21,22,23,24,26,29,31,33,35,36}"
           echo "apis=$(printf '%s' "$raw" | jq -Rc 'split(",") | map(gsub(" "; "") | select(length > 0) | tonumber)')" >> "$GITHUB_OUTPUT"
 
+  lint:
+    needs: plan
+    name: Lint the Agent (API 21 floor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out Wahidin-MDM
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
+          path: .
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Lint
+        working-directory: android
+        # lintDebug is the guard rail for the API 21 floor: an unguarded call to a
+        # newer platform API fails the build instead of throwing
+        # NoSuchMethodError on an old emulator halfway through a Heartbeat.
+        # It runs once per workflow, not once per emulator, because the answer is
+        # identical for every API level and lint resolves its own tooling from
+        # Maven Central - a 429 there used to fail an emulator job (API 22, run
+        # 49769535340) before it had booted a single device.
+        run: |
+          for attempt in 1 2 3; do
+            if bash gradlew :app:lintDebug > /tmp/lint.log 2>&1; then
+              grep -E 'errors?, [0-9]+ warnings?' /tmp/lint.log || true
+              exit 0
+            fi
+            tail -40 /tmp/lint.log
+            # Only a registry hiccup is worth retrying; a real lint error is
+            # deterministic and must fail the run on the first attempt.
+            if grep -qE 'status code 429|Could not resolve|Could not GET' /tmp/lint.log; then
+              if [ "$attempt" -lt 3 ]; then
+                echo "registry hiccup on attempt $attempt; retrying in 30s"
+                sleep 30
+                continue
+              fi
+            fi
+            exit 1
+          done
+
   e2e:
     needs: plan
     name: Emulator E2E (API ${{ matrix.api }})
@@ -119,10 +170,9 @@ jobs:
 
       - name: Agent unit tests, lint and debug APK
         working-directory: android
-        # lintDebug is the guard rail for the API 21 floor: an unguarded call to a
-        # newer platform API fails the build instead of throwing NoSuchMethodError
-        # on an old emulator halfway through a Heartbeat.
-        run: bash gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+        # Lint is not here on purpose: it answers the same question for every API
+        # level, so it runs once in the `lint` job instead of ten times.
+        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug
 
       - name: Enable KVM
         run: |
