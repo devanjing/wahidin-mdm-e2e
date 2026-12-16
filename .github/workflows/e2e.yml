@@ -32,20 +32,8 @@ jobs:
       fail-fast: false
       matrix:
         # Every API level the Agent supports, from the minSdk floor to the
-        # current platform. Each job is a fresh, wiped emulator.
-        include:
-          - api: 21
-            arch: x86
-          - api: 22
-            arch: x86
-          - api: 23
-          - api: 24
-          - api: 26
-          - api: 29
-          - api: 31
-          - api: 33
-          - api: 35
-          - api: 36
+        # current platform. Each job is a fresh, wiped x86_64 emulator.
+        api: [21, 22, 23, 24, 26, 29, 31, 33, 35, 36]
     env:
       PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
       PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
@@ -113,11 +101,13 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
-          arch: ${{ matrix.arch || 'x86_64' }}
+          # AOSP images, not google_apis: from API 35 the Google images arrive
+          # with an account already signed in, and `dpm set-device-owner` refuses
+          # a device that has accounts. The Agent uses no Google services, so the
+          # plain platform image tests the same behaviour on every API level.
+          target: default
+          arch: x86_64
           disable-animations: true
-          # -wipe-data keeps the image from arriving with a Google account
-          # already signed in, which makes `dpm set-device-owner` refuse.
           emulator-options: >-
             -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data
             -gpu swiftshader_indirect
