@@ -34,6 +34,10 @@ jobs:
         # Every API level the Agent supports, from the minSdk floor to the
         # current platform. Each job is a fresh, wiped emulator.
         include:
+          - api: 21
+            arch: x86
+          - api: 22
+            arch: x86
           - api: 23
           - api: 24
           - api: 26
@@ -110,7 +114,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
-          arch: x86_64
+          arch: ${{ matrix.arch || 'x86_64' }}
           disable-animations: true
           # -wipe-data keeps the image from arriving with a Google account
           # already signed in, which makes `dpm set-device-owner` refuse.
