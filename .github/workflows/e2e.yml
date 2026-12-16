@@ -1,0 +1,117 @@
+name: Android E2E
+
+# This repository exists only to give the private Wahidin-MDM repository a
+# KVM-enabled GitHub runner: hardware-accelerated emulators are free for public
+# repositories, and KVM is what makes `dpm set-device-owner` testing practical.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag of Wahidin-MDM to test
+        required: false
+        default: main
+  schedule:
+    - cron: '0 2 * * *'
+  repository_dispatch:
+    types: [mdm-e2e]
+
+concurrency:
+  group: android-e2e
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Emulator E2E (API 31)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
+      PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PUBLIC_SITE_URL: http://localhost:5173
+      ORIGIN: http://localhost:5173
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    steps:
+      - name: Check out Wahidin-MDM
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          token: ${{ secrets.MDM_REPO_TOKEN }}
+          path: .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Start the MDM server
+        run: |
+          npm run dev -- --host 0.0.0.0 --port 5173 > /tmp/server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:5173/ > /dev/null; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "server did not start"
+          tail -40 /tmp/server.log
+          exit 1
+
+      - name: Server unit tests
+        run: npm test
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Agent unit tests and debug APK
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Device E2E
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-audio -no-boot-anim -no-snapshot
+            -gpu swiftshader_indirect
+          script: bash e2e/ci/run-e2e.sh
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            e2e-report.md
+            /tmp/logcat.txt
+            /tmp/device-policy.txt
+            /tmp/server.log
