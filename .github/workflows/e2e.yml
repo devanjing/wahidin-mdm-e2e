@@ -42,7 +42,7 @@ jobs:
         with:
           repository: izulwahidin/Wahidin-MDM
           ref: ${{ github.event.inputs.ref || 'main' }}
-          token: ${{ secrets.MDM_REPO_TOKEN }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
           path: .
 
       - name: Set up Node

@@ -32,7 +32,7 @@ end, so the shared Supabase project is never polluted. It never sends
 
 | Secret | Purpose |
 | --- | --- |
-| `MDM_REPO_TOKEN` | Fine-grained PAT with `Contents: read` on `izulwahidin/Wahidin-MDM` |
+| `MDM_DEPLOY_KEY` | Read-only SSH deploy key scoped to `izulwahidin/Wahidin-MDM` |
 | `PUBLIC_SUPABASE_URL` | Supabase project URL |
 | `PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key |
 | `SUPABASE_SERVICE_ROLE_KEY` | Service role key for seeding fixtures and asserting on rows |
