@@ -111,9 +111,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Agent unit tests and debug APK
+      - name: Agent unit tests, lint and debug APK
         working-directory: android
-        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug
+        # lintDebug is the guard rail for the API 21 floor: an unguarded call to a
+        # newer platform API fails the build instead of throwing NoSuchMethodError
+        # on an old emulator halfway through a Heartbeat.
+        run: bash gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
       - name: Enable KVM
         run: |
