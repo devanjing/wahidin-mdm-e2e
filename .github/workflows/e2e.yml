@@ -19,7 +19,13 @@ on:
         required: false
         default: '21,22,23,24,26,29,31,33,35,36'
   schedule:
-    - cron: '0 2 * * *'
+    # Weekly, not nightly. Nothing here reacts to a push to the private
+    # repository (that account has no Actions), so a nightly run mostly re-tests
+    # the same commit. What it does buy is early warning that the pipeline itself
+    # rotted: a new runner image without KVM, an updated AOSP emulator image, a
+    # rotated Supabase secret, or a dependency that vanished from the registry.
+    # That class of change surfaces in days, not hours, so Monday is enough.
+    - cron: '0 2 * * 1'
   repository_dispatch:
     types: [mdm-e2e]
 
