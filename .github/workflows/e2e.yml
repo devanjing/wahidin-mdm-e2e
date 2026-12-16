@@ -82,7 +82,7 @@ jobs:
 
       - name: Agent unit tests and debug APK
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug
 
       - name: Enable KVM
         run: |
