@@ -25,9 +25,13 @@ permissions:
 
 jobs:
   e2e:
-    name: Emulator E2E (API 31)
+    name: Emulator E2E (API ${{ matrix.api }})
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [31, 35]
     env:
       PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
       PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
@@ -94,7 +98,7 @@ jobs:
       - name: Device E2E
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 31
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_5
@@ -108,7 +112,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-${{ github.run_id }}
+          name: e2e-api${{ matrix.api }}-${{ github.run_id }}
           if-no-files-found: warn
           path: |
             e2e-report.md
