@@ -18,6 +18,14 @@ on:
           and the runner quota comfortable.
         required: false
         default: '27,28,29,31,33,35,36'
+      gpu:
+        description: >-
+          Emulator GPU mode, passed to -gpu. swiftshader_indirect is the default.
+          swiftshader is only used when testing whether the renderer is what breaks
+          a guest reboot on API 31+, so dispatch that experiment with a small
+          `apis` list instead of the whole matrix.
+        required: false
+        default: swiftshader_indirect
   schedule:
     # Weekly, not nightly. Nothing here reacts to a push to the private
     # repository (that account has no Actions), so a nightly run mostly re-tests
@@ -195,7 +203,7 @@ jobs:
           disable-animations: true
           emulator-options: >-
             -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data
-            -gpu swiftshader_indirect
+            -gpu ${{ github.event.inputs.gpu || 'swiftshader_indirect' }}
           script: bash e2e/ci/run-e2e.sh
 
       - name: Upload E2E artifacts
@@ -207,6 +215,8 @@ jobs:
           path: |
             e2e-report.md
             /tmp/logcat-full.txt
+            /tmp/logcat-reboot.txt
             /tmp/logcat.txt
             /tmp/device-policy.txt
+            /tmp/reboot-facts.txt
             /tmp/server.log
