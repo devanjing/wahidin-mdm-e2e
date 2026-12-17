@@ -225,3 +225,109 @@ jobs:
             /tmp/device-policy.txt
             /tmp/reboot-facts.txt
             /tmp/server.log
+
+  wipe:
+    needs: plan
+    name: Wipe Data (API 33)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    # WIPE_DATA ends the device: `dpm.wipeData` performs a real factory reset, so
+    # a matrix job that ran it could not also assert everything after it. The
+    # command therefore gets its own job, which runs the same script up to the
+    # first Heartbeat and then stops. E2E_WIPE_ONLY is what makes that branch
+    # exclusive - none of the matrix jobs set it, so none of them can wipe a
+    # device by accident.
+    #
+    # API 33 on purpose: `lockNow` before the reset needs API 28
+    # (`wipeData(frp)` guards it), and 33 is a level where the matrix has already
+    # proven Device Owner enrollment, so a wipe failure is attributable to the
+    # command and not to the enrollment.
+    env:
+      PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
+      PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PUBLIC_SITE_URL: http://localhost:5173
+      ORIGIN: http://localhost:5173
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      E2E_WIPE_ONLY: '1'
+    steps:
+      - name: Check out Wahidin-MDM
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
+          path: .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Start the MDM server
+        run: |
+          npm run dev -- --host 0.0.0.0 --port 5173 > /tmp/server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:5173/ > /dev/null; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "server did not start"
+          tail -40 /tmp/server.log
+          exit 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Agent debug APK
+        working-directory: android
+        # No unit tests and no fixture APK: this job stops before the app
+        # commands, so the only artifact it needs is the Agent itself. The
+        # matrix job keeps the test run.
+        run: bash gradlew :app:assembleDebug
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Device E2E (wipe)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data
+            -gpu ${{ github.event.inputs.gpu || 'swiftshader_indirect' }}
+          script: bash e2e/ci/run-e2e.sh
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-wipe-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            e2e-report.md
+            /tmp/logcat-full.txt
+            /tmp/logcat.txt
+            /tmp/device-policy.txt
+            /tmp/reboot-facts.txt
+            /tmp/server.log
