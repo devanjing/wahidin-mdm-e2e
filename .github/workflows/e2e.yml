@@ -181,7 +181,12 @@ jobs:
         working-directory: android
         # Lint is not here on purpose: it answers the same question for every API
         # level, so it runs once in the `lint` job instead of ten times.
-        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug
+        #
+        # The fixture APK is built here too: it is the throwaway package the
+        # app-command assertions install through INSTALL_APK and then suspend,
+        # clear, block and uninstall. Building it with the same Gradle invocation
+        # keeps it in the same cache as everything else.
+        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug :e2e-fixture:assembleDebug
 
       - name: Enable KVM
         run: |
