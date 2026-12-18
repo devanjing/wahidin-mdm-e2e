@@ -226,6 +226,201 @@ jobs:
             /tmp/reboot-facts.txt
             /tmp/server.log
 
+  agent-update:
+    needs: plan
+    name: Agent update (API 33)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # The update channel needs an APK that is signed with the release key, because
+    # the Agent refuses an update whose certificate differs from the installed one
+    # - which is the whole point of the check, and also the reason a debug build
+    # cannot exercise this leg. The job therefore builds:
+    #   baseline  versionCode N     (debug variant, re-signed with the release key)
+    #   update    versionCode N+1   (same source, release key)
+    #   foreign   versionCode N+2   (same source, a throwaway key)
+    # The debug variant is deliberate: the enrollment/state seams the harness uses
+    # live in the debug source set. The signature is what this leg is about.
+    #
+    # N is the commit count, the same derivation the release build uses, so the
+    # E2E numbers look like production numbers. `fetch-depth: 0` is mandatory;
+    # a shallow clone would report N=1 for every build.
+    env:
+      PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
+      PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PUBLIC_SITE_URL: http://localhost:5173
+      ORIGIN: http://localhost:5173
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      E2E_UPDATE_ONLY: '1'
+    steps:
+      - name: Check out Wahidin-MDM (full history, versionCode = commit count)
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
+          fetch-depth: 0
+          path: .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Start the MDM server
+        run: |
+          npm run dev -- --host 0.0.0.0 --port 5173 > /tmp/server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:5173/ > /dev/null; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "server did not start"
+          tail -40 /tmp/server.log
+          exit 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build the APKs for the update leg
+        id: apks
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PATH: /tmp/release.jks
+        run: |
+          set -euo pipefail
+          sdk=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}
+          build_tools=$(find "$sdk/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+          apksigner="$build_tools/apksigner"
+          sign() { # sign <ks> <storepass> <keypass> <alias> <in> <out>
+            "$apksigner" sign --ks "$1" --ks-pass "pass:$2" --key-pass "pass:$3" \
+              --ks-key-alias "$4" --out "$6" "$5" >/dev/null
+          }
+
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            # No key material here: still build what the rest of the harness can
+            # use, and let the update leg report SKIP with that reason instead of
+            # failing a fork that cannot have the secret.
+            echo "release keystore unavailable; the update leg will be SKIPped"
+            ( cd android && bash gradlew --console=plain :app:assembleDebug )
+            {
+              echo "apk=android/app/build/outputs/apk/debug/app-debug.apk"
+              echo "update_apk="
+              echo "update_code="
+              echo "wrong_apk="
+              echo "wrong_code="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          version_code=$(git rev-list --count HEAD)
+          echo "versionCode base=$version_code"
+          export ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
+
+          # Criterion: the release build is signed from secrets and matches the
+          # pinned certificate. A different key would make every Device Owner
+          # refuse the update forever, so it must fail here, not on a device.
+          ( cd android && bash gradlew --console=plain :app:assembleRelease \
+              -PrequireSigning=true -PversionCode="$version_code" -PversionName="0.2.0+e2e-release" )
+          release_fingerprint=$(
+            "$apksigner" verify --print-certs \
+              android/app/build/outputs/apk/release/app-release.apk |
+              awk -F': ' '/certificate SHA-256 digest/ { print $NF; exit }' | tr -d ':' | tr 'A-F' 'a-f'
+          )
+          pinned=$(tr -d '[:space:]' < android/signing-cert.sha256 | tr 'A-F' 'a-f')
+          if [ "$release_fingerprint" != "$pinned" ]; then
+            echo "release APK fingerprint $release_fingerprint != pinned $pinned" >&2
+            exit 1
+          fi
+          echo "release APK signed with the pinned certificate"
+
+          # Baseline: the debug variant (the harness needs its E2e seams) carrying
+          # the release certificate and version N.
+          ( cd android && bash gradlew --console=plain :app:assembleDebug \
+              -PversionCode="$version_code" -PversionName="0.2.0+e2e-base" )
+          sign "$ANDROID_KEYSTORE_PATH" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_PASSWORD" "$ANDROID_KEY_ALIAS" \
+            android/app/build/outputs/apk/debug/app-debug.apk /tmp/agent-baseline.apk
+
+          # Update: same source, version N+1, release key.
+          ( cd android && bash gradlew --console=plain :app:assembleDebug \
+              -PversionCode="$((version_code + 1))" -PversionName="0.2.0+e2e-update" )
+          sign "$ANDROID_KEYSTORE_PATH" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_PASSWORD" "$ANDROID_KEY_ALIAS" \
+            android/app/build/outputs/apk/debug/app-debug.apk /tmp/agent-update.apk
+
+          # Foreign key: same source, version N+2, a certificate that is not ours.
+          keytool -genkeypair -keystore /tmp/other.jks -storetype PKCS12 -alias other \
+            -keyalg RSA -keysize 2048 -validity 3650 -storepass otherpass -keypass otherpass \
+            -dname "CN=Not The Agent, O=E2E" >/dev/null 2>&1
+          ( cd android && bash gradlew --console=plain :app:assembleDebug \
+              -PversionCode="$((version_code + 2))" -PversionName="0.2.0+e2e-foreign" )
+          sign /tmp/other.jks otherpass otherpass other \
+            android/app/build/outputs/apk/debug/app-debug.apk /tmp/agent-foreign.apk
+
+          for apk in /tmp/agent-baseline.apk /tmp/agent-update.apk /tmp/agent-foreign.apk; do
+            "$apksigner" verify "$apk"
+          done
+          {
+            echo "apk=/tmp/agent-baseline.apk"
+            echo "update_apk=/tmp/agent-update.apk"
+            echo "update_code=$((version_code + 1))"
+            echo "wrong_apk=/tmp/agent-foreign.apk"
+            echo "wrong_code=$((version_code + 2))"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Device E2E (Agent update)
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APK_PATH: ${{ steps.apks.outputs.apk }}
+          UPDATE_APK_PATH: ${{ steps.apks.outputs.update_apk }}
+          UPDATE_VERSION_CODE: ${{ steps.apks.outputs.update_code }}
+          WRONG_SIGNER_APK_PATH: ${{ steps.apks.outputs.wrong_apk }}
+          WRONG_SIGNER_VERSION_CODE: ${{ steps.apks.outputs.wrong_code }}
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data
+            -gpu ${{ github.event.inputs.gpu || 'swiftshader_indirect' }}
+          script: bash e2e/ci/run-e2e.sh
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-agent-update-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            e2e-report.md
+            /tmp/logcat-full.txt
+            /tmp/logcat.txt
+            /tmp/server.log
+
   wipe:
     needs: plan
     name: Wipe Data (API 33)
