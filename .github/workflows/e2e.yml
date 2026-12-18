@@ -113,6 +113,35 @@ jobs:
             exit 1
           done
 
+  # `check:migrations` only reads the files; it never runs the SQL. This job
+  # starts a throwaway Supabase stack (no production credentials), lets it
+  # apply every migration to an empty database, and asserts the tables,
+  # functions and function grants the migrations promise. See #45.
+  migrations:
+    name: Migrations on a clean database
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out Wahidin-MDM
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
+          path: .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Apply every migration to an empty database
+        run: node scripts/verify-migrations.mjs
+
   e2e:
     needs: plan
     name: Emulator E2E (API ${{ matrix.api }})
