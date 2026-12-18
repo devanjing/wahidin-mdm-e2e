@@ -21,8 +21,13 @@ source lives here.
 4. Boots an API 31 x86_64 emulator with KVM.
 5. Runs `e2e/ci/run-e2e.sh` from the private repository: Device Owner
    provisioning, enrollment, heartbeat, Policy application and Policy version
-   sync, then `SYNC_POLICY`, `LOCK_SCREEN`, `HIDE_APP` and `REBOOT`, verifying
-   each ack and the device state afterwards.
+   sync, then the command and state assertions, each ack verified against the
+   device's own `E2E_STATE` dump.
+
+Alongside the API matrix (`e2e` job) there are two single-API jobs that the
+matrix cannot cover: `wipe` runs only `WIPE_DATA`, and `non-do` provisions a
+plain Device Admin (`E2E_NON_DO=1`) to measure the commands and Policy toggles
+that must refuse or warn without Device Owner.
 
 The script creates a throwaway Organization for each run and deletes it at the
 end, so the shared Supabase project is never polluted. It never sends

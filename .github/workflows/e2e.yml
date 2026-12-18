@@ -331,3 +331,108 @@ jobs:
             /tmp/device-policy.txt
             /tmp/reboot-facts.txt
             /tmp/server.log
+
+  non-do:
+    needs: plan
+    name: Non-Device-Owner (API 33)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # A Device Owner can do everything, which is why the matrix provisions one on
+    # every API level - and why it can never measure what a device that is *not*
+    # a Device Owner does. The two non-DO branches (CLEAR_SCREEN_LOCK refusing,
+    # the Keyguard toggle degrading to a warning while the rest of the Policy
+    # still applies) only exist on a plain Device Admin, so they get their own
+    # emulator with E2E_NON_DO=1. The script provisions with `dpm set-active-admin`
+    # and stops after those assertions; no matrix job sets this variable.
+    #
+    # API 33 on purpose: it is a level where the matrix already proved enrollment
+    # and the batch-1 commands, so a difference here is attributable to the missing
+    # Device Owner rather than to the platform.
+    env:
+      PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
+      PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PUBLIC_SITE_URL: http://localhost:5173
+      ORIGIN: http://localhost:5173
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      E2E_NON_DO: '1'
+    steps:
+      - name: Check out Wahidin-MDM
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
+          path: .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Start the MDM server
+        run: |
+          npm run dev -- --host 0.0.0.0 --port 5173 > /tmp/server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:5173/ > /dev/null; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "server did not start"
+          tail -40 /tmp/server.log
+          exit 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Agent debug APK
+        working-directory: android
+        # Unit tests and the fixture APK belong to the matrix job; this leg stops
+        # before the app commands and only needs the Agent itself.
+        run: bash gradlew :app:assembleDebug
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Device E2E (non-Device-Owner)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data
+            -gpu ${{ github.event.inputs.gpu || 'swiftshader_indirect' }}
+          script: bash e2e/ci/run-e2e.sh
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-non-do-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            e2e-report.md
+            /tmp/logcat-full.txt
+            /tmp/logcat.txt
+            /tmp/device-policy.txt
+            /tmp/reboot-facts.txt
+            /tmp/server.log
