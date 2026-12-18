@@ -334,7 +334,7 @@ jobs:
 
   non-do:
     needs: plan
-    name: Non-Device-Owner (API 28)
+    name: Non-Device-Owner (API ${{ matrix.api }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # A Device Owner can do everything, which is why the matrix provisions one on
@@ -342,17 +342,22 @@ jobs:
     # a Device Owner does. The two non-DO branches (CLEAR_SCREEN_LOCK refusing,
     # the Keyguard toggle degrading to a warning while the rest of the Policy
     # still applies) only exist on a plain Device Admin, so they get their own
-    # emulator with E2E_NON_DO=1. The script provisions with `dpm set-active-admin`
+    # emulators with E2E_NON_DO=1. The script provisions with `dpm set-active-admin`
     # and stops after those assertions; no matrix job sets this variable.
     #
-    # API 28 on purpose: the camera toggle is the marker for "the rest of the
-    # Policy still applies", and from Android 10 (API 29) a legacy device admin
-    # may no longer disable the camera - the platform refuses every DPM control
-    # with "No profile or device owner". On API 28 the camera toggle is still
-    # honored, so the surviving control is observable next to the Keyguard
-    # warning. Enrollment and the batch-1 commands are already proven at 28 by
-    # the matrix, so a difference here is attributable to the missing Device
-    # Owner rather than to the platform.
+    # Two levels on purpose, because no single level can show both halves:
+    #   - API 33 raises the Keyguard refusal, so the operator warning exists - but
+    #     from Android 10 a legacy admin may not disable the camera either, so no
+    #     other control can land ("No profile or device owner").
+    #   - API 28 accepts the Keyguard call without failing (nothing to warn about)
+    #     while the camera toggle is still honored, so the surviving control is
+    #     observable.
+    # The script SKIPs whichever half the level cannot answer, so each job passes
+    # on its own facts instead of turning a platform limit into a failure.
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 33]
     env:
       PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
       PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
@@ -419,7 +424,7 @@ jobs:
       - name: Device E2E (non-Device-Owner)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 28
+          api-level: ${{ matrix.api }}
           target: default
           arch: x86_64
           disable-animations: true
@@ -432,7 +437,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-non-do-${{ github.run_id }}
+          name: e2e-non-do-${{ matrix.api }}-${{ github.run_id }}
           if-no-files-found: warn
           path: |
             e2e-report.md
