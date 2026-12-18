@@ -334,7 +334,7 @@ jobs:
 
   non-do:
     needs: plan
-    name: Non-Device-Owner (API 33)
+    name: Non-Device-Owner (API 28)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # A Device Owner can do everything, which is why the matrix provisions one on
@@ -345,9 +345,14 @@ jobs:
     # emulator with E2E_NON_DO=1. The script provisions with `dpm set-active-admin`
     # and stops after those assertions; no matrix job sets this variable.
     #
-    # API 33 on purpose: it is a level where the matrix already proved enrollment
-    # and the batch-1 commands, so a difference here is attributable to the missing
-    # Device Owner rather than to the platform.
+    # API 28 on purpose: the camera toggle is the marker for "the rest of the
+    # Policy still applies", and from Android 10 (API 29) a legacy device admin
+    # may no longer disable the camera - the platform refuses every DPM control
+    # with "No profile or device owner". On API 28 the camera toggle is still
+    # honored, so the surviving control is observable next to the Keyguard
+    # warning. Enrollment and the batch-1 commands are already proven at 28 by
+    # the matrix, so a difference here is attributable to the missing Device
+    # Owner rather than to the platform.
     env:
       PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
       PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
@@ -414,7 +419,7 @@ jobs:
       - name: Device E2E (non-Device-Owner)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 33
+          api-level: 28
           target: default
           arch: x86_64
           disable-animations: true
