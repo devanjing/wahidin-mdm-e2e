@@ -1,0 +1,38 @@
+# Sementara: membuktikan job `migrations` benar-benar GAGAL ketika sebuah
+# migrasi tidak bisa diterapkan (kriteria #45). Hanya menjalankan skrip yang
+# sama dengan job `migrations` di e2e.yml, tanpa emulator, supaya bukti jalur
+# gagal didapat dalam hitungan menit. Berkas ini dihapus setelah probe selesai.
+name: Migration gate probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag of Wahidin-MDM whose migrations to apply
+        required: true
+
+jobs:
+  probe:
+    name: Apply migrations (probe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out Wahidin-MDM
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
+          path: .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Apply every migration to an empty database
+        run: node scripts/verify-migrations.mjs
