@@ -659,6 +659,118 @@ jobs:
             /tmp/logcat.txt
             /tmp/server.log
 
+  debugging:
+    needs: plan
+    name: Debugging restriction (API 33)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # `debugging_disabled` maps to DISALLOW_DEBUGGING_FEATURES, and that
+    # restriction switches adb itself off. Run 50122191214 lost the transport
+    # about a second after the Policy carrying it was applied while Heartbeats
+    # kept arriving; run 50420737929 then showed it never coming back at all -
+    # three reconnect attempts over ten minutes left the emulator `offline` on
+    # both API 31 and 35, with the restriction already lifted and the server's
+    # record saying so. Everything after such a step needs adb, so the step
+    # cannot sit in the middle of the matrix.
+    #
+    # It gets its own job instead, the same way WIPE_DATA and UNENROLL do, and
+    # E2E_DEBUGGING_ONLY=1 makes the branch exclusive: no matrix job sets it, so
+    # no matrix job can lose its transport halfway through. The proof never
+    # touches adb - the Agent reports the platform's own
+    # `getUserRestrictions(admin)` in the Heartbeat telemetry, and the assertions
+    # read `devices.telemetry_jsonb` - which is exactly why the job can survive
+    # the restriction it measures.
+    #
+    # API 33 on purpose: the matrix has already proven Device Owner enrollment
+    # there, so a failure here is attributable to the restriction and not to
+    # provisioning.
+    env:
+      PUBLIC_SUPABASE_URL: ${{ secrets.PUBLIC_SUPABASE_URL }}
+      PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PUBLIC_SITE_URL: http://localhost:5173
+      ORIGIN: http://localhost:5173
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      E2E_DEBUGGING_ONLY: '1'
+    steps:
+      - name: Check out Wahidin-MDM
+        uses: actions/checkout@v4
+        with:
+          repository: izulwahidin/Wahidin-MDM
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.MDM_DEPLOY_KEY }}
+          path: .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Start the MDM server
+        run: |
+          npm run dev -- --host 0.0.0.0 --port 5173 > /tmp/server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:5173/ > /dev/null; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "server did not start"
+          tail -40 /tmp/server.log
+          exit 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Agent debug APK
+        working-directory: android
+        # No unit tests and no fixture APK: this leg stops after the debugging
+        # assertions, so the only artifact it needs is the Agent itself.
+        run: bash gradlew :app:assembleDebug
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Device E2E (debugging restriction)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data
+            -gpu ${{ github.event.inputs.gpu || 'swiftshader_indirect' }}
+          script: bash e2e/ci/run-e2e.sh
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-debugging-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            e2e-report.md
+            /tmp/logcat-full.txt
+            /tmp/logcat.txt
+            /tmp/server.log
+
   non-do:
     needs: plan
     name: Non-Device-Owner (API ${{ matrix.api }})
